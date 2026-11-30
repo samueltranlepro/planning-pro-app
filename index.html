@@ -1300,7 +1300,7 @@ function chantierMenu(id) {
     box.appendChild(el("h3", "", ch.meta.nom));
     box.appendChild(btn("📂 Ouvrir", "btn btn-primary", () => { closeSheet(); openChantier(id); }));
     box.appendChild(btn("⧉ Dupliquer", "btn btn-light", () => { closeSheet(); duplicate(id); }));
-    if (downloads) box.appendChild(btn("📥 Exporter un fichier", "btn btn-light", () => { closeSheet(); exportChantier(id); }));
+    if (downloads) exportButtons(box, true, id);
     box.appendChild(btn("🗑️ Supprimer", "btn btn-danger", () => confirmDelete(id)));
     box.appendChild(btn("Fermer", "btn btn-light", closeSheet));
   });
@@ -1948,7 +1948,7 @@ function openFiche() {
 
 
   // Sauvegarde
-  if (downloads) { const ss = el("div", "dsec"); ss.appendChild(el("h4", "", "Sauvegarde")); ss.appendChild(btn("📥 Exporter un fichier de sauvegarde", "btn btn-light", () => exportChantier(S.openId))); b.appendChild(ss); }
+  if (downloads) { const ss = el("div", "dsec"); ss.appendChild(el("h4", "", "Sauvegarde")); exportButtons(ss, false); b.appendChild(ss); }
 }
 
 // Réduit une image (logo) pour qu'elle reste légère
@@ -1975,10 +1975,76 @@ function fileBase(m) {
   return t.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, "-").replace(/\s+/g, " ").replace(/^[\s.-]+|[\s.]+$/g, "").slice(0, 140) || "PLANNING";
 }
 function slug(s) { return s.normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-zA-Z0-9]+/g, "_").replace(/^_|_$/g, "").slice(0, 60) || "chantier"; }
-function exportChantier(id) {
+// Sauvegarde (30/11/2026) : .json (comme avant) ou .stpro, le format du logiciel Windows et de PLANNING-TAB (iPad), indices figés compris
+function exportChantier(id, fmt) {
   const ch = S.chantiers[id]; if (!ch || !downloads) return;
-  const data = JSON.stringify({ format: "planning-pro/chantier", version: 1, exporteLe: new Date().toISOString(), id, chantier: ch, logo: S.logos[id] || null }, null, 1);
-  downloads.save({ filename: fileBase(ch.meta) + ".stpro", data }).then(() => toast("✓ Fichier exporté"), (e) => { if (e && e.code !== "declined") toast("Export impossible ici."); });
+  const fail = (e) => { if (e && e.code !== "declined") toast("Export impossible ici."); };
+  if (fmt !== "stpro") {
+    const data = JSON.stringify({ format: "planning-pro/chantier", version: 1, exporteLe: new Date().toISOString(), id, chantier: ch, logo: S.logos[id] || null, bibliotheque: libForBackup() }, null, 1);
+    downloads.save({ filename: fileBase(ch.meta) + " (sauvegarde).json", data }).then(() => toast("✓ Fichier exporté"), fail);
+    return;
+  }
+  loadIndices(id, () => {
+    const indices = {}; (IDX[id] || []).forEach((x) => (indices[idxKey(id, x.indice)] = x));
+    const data = JSON.stringify({ format: "planning-pro/chantier", version: 1, application: "PLANNING-PRO", enregistreLe: new Date().toISOString(), id, chantier: ch, logo: S.logos[id] || null, indices, bibliotheque: libForBackup() }, null, 1);
+    const fn = fileBase(ch.meta) + ".stpro";
+    downloads.save({ filename: fn, data }).then(() => toast("✓ Fichier .stpro exporté"), (e) => {
+      if (e && (e.code === "rejected_extension" || e.code === "extension_not_enabled"))
+        return downloads.save({ filename: fn + ".json", data }).then(() => toast("✓ Exporté en « .stpro.json » : PLANNING-TAB et le logiciel l'importent tel quel"), fail);
+      fail(e);
+    });
+  });
+}
+// Bibliothèque dans la sauvegarde (30/11/2026) : lots, entreprises, types de planning, Ma société + logo, contacts
+function libForBackup() {
+  const contacts = CONTACTS.map((c) => { const x = clone(c); const e = entById(c.entId); if (e) x.societe = e.nom; delete x.entId; return x; });
+  return { lots: clone(LIB.lots), entreprises: clone(LIB.entreprises), types: (LIB.types || []).slice(), societe: clone(LIB.societe || {}),
+    logoSociete: S.logos.societe || lsGet("logo.societe") || null, contacts };
+}
+// À l'import : on ajoute ce qui manque, l'existant est gardé (même nom = même lot / entreprise) ; les tâches du chantier sont reliées
+function mergeLibFromBackup(bib, ch) {
+  const r = { lots: 0, ents: 0, types: 0, soc: false, contacts: 0 }; if (!bib) return r;
+  let lib = false;
+  const lotMap = {}, entMap = {};
+  (bib.lots || []).forEach((l) => {
+    if (!l || !l.nom) return;
+    const ex = lotById(l.id) || lotByName(l.nom);
+    if (ex) { lotMap[l.id] = ex.id; return; }
+    const n = { id: l.id || uidGen(), nom: l.nom, couleur: l.couleur || LOT_COLORS[LIB.lots.length % LOT_COLORS.length] };
+    LIB.lots.push(n); lotMap[l.id] = n.id; r.lots++; lib = true;
+  });
+  (bib.entreprises || []).forEach((e) => {
+    if (!e || !e.nom) return;
+    const ex = entById(e.id) && Contacts.norm(entById(e.id).nom) === Contacts.norm(e.nom) ? entById(e.id) : entByName(e.nom);
+    if (ex) { entMap[e.id] = ex.id; return; }
+    const n = Object.assign({}, e, { id: entById(e.id) ? uidGen() : e.id || uidGen() });
+    if (n.lot) n.lot = lotMap[n.lot] || (lotById(n.lot) ? n.lot : undefined);
+    if (!n.lot) delete n.lot;
+    LIB.entreprises.push(n); entMap[e.id] = n.id; r.ents++; lib = true;
+  });
+  (ch.items || []).forEach((it) => {
+    if (it.lot && lotMap[it.lot]) it.lot = lotMap[it.lot];
+    if (it.ent && entMap[it.ent]) it.ent = entMap[it.ent];
+  });
+  const tk = (t) => Contacts.norm(t);
+  (bib.types || []).forEach((t) => { if (t && !(LIB.types || []).some((x) => tk(x) === tk(t))) { (LIB.types = LIB.types || []).push(t); r.types++; lib = true; } });
+  const so = LIB.societe || {}, empty = !["nom", "adresse", "tel", "email", "redacteur"].some((k) => String(so[k] || "").trim());
+  if (empty && bib.societe && Object.values(bib.societe).some((v) => String(v || "").trim())) { LIB.societe = clone(bib.societe); r.soc = true; lib = true; }
+  if (bib.logoSociete && !(S.logos.societe || lsGet("logo.societe"))) { saveLogo("societe", bib.logoSociete); r.soc = true; }
+  if (lib) saveLib();
+  if (Array.isArray(bib.contacts) && bib.contacts.length) {
+    const fix = (l) => (Array.isArray(l) ? l : []).map((x) => (typeof x === "string" ? { v: x } : x)).filter((x) => x && typeof x.v === "string");
+    const inc = clone(bib.contacts).filter((c) => c && typeof c === "object").map((c) => Object.assign(c, { emails: fix(c.emails), tels: fix(c.tels) }));
+    const m = Contacts.merge(CONTACTS, inc);
+    m.list.forEach((c) => { const e = entByName(c.societe); if (e) c.entId = e.id; else if (!entById(c.entId)) c.entId = null; });
+    if (m.added || m.merged) { CONTACTS = m.list; saveContacts(); }
+    r.contacts = m.added;
+  }
+  return r;
+}
+function exportButtons(box, close, id) {
+  box.appendChild(btn("⬆️ Exporter la sauvegarde .stpro (iPad / PC)", "btn btn-light", () => { if (close) closeSheet(); exportChantier(id || S.openId, "stpro"); }));
+  box.appendChild(btn("⬆️ Exporter la sauvegarde .json", "btn btn-light", () => { if (close) closeSheet(); exportChantier(id || S.openId, "json"); }));
 }
 function importFile(file) {
   const r = new FileReader();
@@ -1993,9 +2059,17 @@ function importFile(file) {
     const exists = Object.values(S.chantiers).some((c) => c.meta.nom === ch.meta.nom);
     if (exists) ch.meta.nom += " (importé)";
     ch.modifieLe = new Date().toISOString();
+    let lr = {}; try { lr = mergeLibFromBackup(o.bibliotheque, ch); } catch (e) { console.warn("Bibliothèque non reprise", e); }
     const id = "ch-" + uidGen(); S.chantiers[id] = ch; persist(id, true);
     if (o.logo) saveLogo(id, o.logo);
-    render(); toast("✓ Chantier « " + ch.meta.nom + " » importé");
+    const ix = Object.values((o && o.indices) || {}).filter((x) => x && x.items && x.meta);
+    if (ix.length) {
+      IDX[id] = ix.map((x) => Object.assign({}, x, { chId: id })); storeIndices(id);
+      if (S.mode === "cloud") IDX[id].forEach((v) => { const ref = sub("indices").doc(idxKey(id, v.indice)); enqueue("idx-" + idxKey(id, v.indice), () => ref.set(v)); });
+    }
+    render();
+    const added = [lr.lots && plural(lr.lots, "lot", "lots"), lr.ents && plural(lr.ents, "entreprise", "entreprises"), lr.types && plural(lr.types, "type de planning", "types de planning"), lr.contacts && plural(lr.contacts, "contact", "contacts"), lr.soc && "Ma société"].filter(Boolean);
+    toast("✓ Chantier « " + ch.meta.nom + " » importé" + (added.length ? " · Bibliothèque : + " + added.join(", ") : ""));
   };
   r.readAsText(file);
 }
@@ -2459,8 +2533,8 @@ const AIDE = [
     "Toute modification s'annule avec ↶ (Ctrl+Z sur PC) et se rétablit avec ↷ (Ctrl+Y)."]],
   ["📂 Mes chantiers", [
     "Créer, ouvrir, dupliquer, supprimer un chantier.",
-    "« Importer un fichier » : sauvegarde d'un chantier (.json) ou fichier de tâches de Rapido / Saisie rapide.",
-    "⋯ Plus → « Exporter un fichier de sauvegarde » : copie complète du chantier, à garder ou à transmettre."]],
+    "« Importer un fichier » : sauvegarde d'un chantier (.stpro ou .json) ou fichier de tâches de Rapido / Saisie rapide.",
+    "⋯ Plus → « ⬆️ Exporter la sauvegarde .stpro (iPad / PC) » : copie complète du chantier avec ses indices figés et la Bibliothèque (lots, entreprises, types de planning, Ma société et logo, contacts), à importer dans PLANNING-TAB sur l'iPad ou dans le logiciel Windows. Claude n'autorise pas l'extension .stpro seule : le fichier s'appelle « … .stpro.json » (contenu identique, importé tel quel). « ⬆️ Exporter la sauvegarde .json » : l'ancien format, toujours lisible. À l'import, la Bibliothèque est complétée : ce qui manque est ajouté, l'existant est gardé (même nom = même lot ou entreprise), « Ma société » n'est reprise que si elle est vide."]],
   ["⚙ Fiche chantier", [
     "Nom, adresse, client / maître d'ouvrage, commentaire en bas du PDF, début, fin prévue. Le logo est celui de votre société (Bibliothèque → Ma société).",
     "Régime 5 jours (lundi-vendredi) ou 7 jours, périodes de fermeture (congés…). Les jours fériés français sont déduits automatiquement.",
@@ -2570,7 +2644,7 @@ function openTitre() {
   b.appendChild(sc);
   const sp = el("div", "dsec"); sp.appendChild(el("h4", "", "Aperçu"));
   const fb = fileBase(m);
-  [["Titre du PDF", docTitle(m)], ["Impression / PDF", fb + ".pdf"], ["Excel / CSV", fb + ".xlsx"], ["Sauvegarde", fb + ".stpro"]].forEach(([k, v]) => {
+  [["Titre du PDF", docTitle(m)], ["Impression / PDF", fb + ".pdf"], ["Excel / CSV", fb + ".xlsx"], ["Sauvegarde iPad / PC", fb + ".stpro.json"], ["Sauvegarde", fb + " (sauvegarde).json"]].forEach(([k, v]) => {
     const p = el("p", "titre-ap"); p.appendChild(el("small", "", k)); p.appendChild(el("b", "", v)); sp.appendChild(p);
   });
   sp.appendChild(el("p", "hint", m.indice ? "L'indice (" + m.indice + ") vient de ⋯ Plus → Indices et diffusion." : "Aucun indice : il s'ajoutera à la fin du nom dès qu'il sera réglé (⋯ Plus → Indices et diffusion)."));
@@ -2612,7 +2686,7 @@ function openMore() {
     box.appendChild(btn("❓ Mode d'emploi", "btn btn-light", go(openAide)));
     const s = btn("⇅ Trier par date de début", "btn btn-light", () => { closeSheet(); sortByDate(); }); s.disabled = !S.edit; box.appendChild(s);
     box.appendChild(btn(S.cols === "name" ? "▥ Afficher toutes les colonnes" : "▥ Réduire le tableau au nom", "btn btn-light", () => { closeSheet(); S.cols = S.cols === "full" ? "name" : "full"; lsSet("cols", S.cols); render(); }));
-    if (downloads) box.appendChild(btn("📥 Exporter un fichier de sauvegarde", "btn btn-light", () => { closeSheet(); exportChantier(S.openId); }));
+    if (downloads) exportButtons(box, true);
     const n = hiddenCount();
     if (n) { const p = el("p", "hint", plural(n, "fonction masquée", "fonctions masquées") + " sur cet appareil (réglable dans Affichage)."); p.style.margin = "12px 0 0"; box.appendChild(p); }
     const c = btn("Fermer", "btn btn-light", closeSheet); c.style.marginTop = "12px"; box.appendChild(c);
@@ -4292,6 +4366,8 @@ $("sDel").addEventListener("click", sDelete);
 $("sChange").addEventListener("click", () => { S.saisieCh = null; lsSet("saisieCh", ""); renderSaisie(); });
 $("sOpenPlan").addEventListener("click", () => leaveSaisie(S.saisieCh));
 $("newBtn").addEventListener("click", createChantier);
+// Fichiers .stpro acceptés (30/11/2026) ; si le filtre a été retiré (version iPad), on n'en remet pas
+if ($("importFile").hasAttribute("accept")) $("importFile").accept += ",.stpro";
 $("importBtn").addEventListener("click", () => $("importFile").click());
 $("importFile").addEventListener("change", () => { const f = $("importFile").files[0]; if (f) importFile(f); $("importFile").value = ""; });
 $("undoBtn").addEventListener("click", undo);
