@@ -118,6 +118,9 @@ if ("serviceWorker" in navigator && (location.protocol === "https:" || location.
   .p-head { position: sticky; top: 0; z-index: 4; background: #fff; border-bottom: 1px solid #cfd6de; }
   .p-corner { position: sticky; left: 0; z-index: 5; background: #f8f9fb; display: flex; align-items: flex-end; border-right: 1.5px solid #c9d0d8; }
   .p-corner span { font-size: 11px; font-weight: 700; color: var(--muted); padding: 0 6px 5px; white-space: nowrap; overflow: hidden; }
+  .p-corner span.srt { cursor: pointer; text-decoration: underline dotted #b8c0ca; text-underline-offset: 3px; }
+  .p-corner span.srt:hover { color: var(--ink, #1f2933); }
+  .p-corner span.srt.on { color: #1971c2; text-decoration: none; }
   .p-tl { position: absolute; top: 0; }
   .p-tl > div { position: absolute; height: var(--hrow); line-height: var(--hrow); font-size: 11px; color: var(--muted); text-align: center; white-space: nowrap; overflow: hidden; border-left: 1px solid #e3e7ec; border-bottom: 1px solid #e3e7ec; }
   .p-tl .m { font-weight: 700; color: var(--text); text-align: left; padding-left: 5px; text-transform: capitalize; }
@@ -1427,7 +1430,12 @@ function renderPlanning() {
   // ---- En-tête ----
   const head = el("div", "p-head"); head.style.height = HH + "px"; head.style.width = W + "px";
   const corner = el("div", "p-corner"); corner.style.width = TW + "px"; corner.style.height = HH + "px"; if (!TW) corner.style.display = "none";
-  C.forEach((c) => { const s = el("span", "", c.t); s.style.width = c.w + "px"; if (["debut", "fin", "dur", "wk", "pct"].includes(c.k)) s.style.textAlign = "right"; corner.appendChild(s); });
+  C.forEach((c) => {
+    const sk = colSortKey(c.k), last = S.colSort && S.colSort.id === S.openId && S.colSort.k === sk ? S.colSort : null;
+    const s = el("span", "", c.t + (last ? (last.dir > 0 ? " ▲" : " ▼") : "")); s.style.width = c.w + "px"; if (["debut", "fin", "dur", "wk", "pct"].includes(c.k)) s.style.textAlign = "right";
+    if (sk && S.edit) { s.classList.add("srt"); if (last) s.classList.add("on"); s.title = "Trier par « " + c.t + " » (toucher à nouveau pour inverser)"; s.addEventListener("click", () => sortByColumn(sk, c.t)); }
+    corner.appendChild(s);
+  });
   head.appendChild(corner);
   const tl = el("div", "p-tl"); tl.style.left = TW + "px"; tl.style.width = GW + "px"; tl.style.height = HH + "px";
   let ms = 0;
@@ -1693,7 +1701,7 @@ function editItem(id) {
       const lab = el("label", "chk" + (it.noSort ? " on" : ""));
       const cb = el("input"); cb.type = "checkbox"; cb.checked = !!it.noSort; cb.disabled = ro;
       const t = el("span"); t.appendChild(el("b", "", "Exclure du tri par date"));
-      t.appendChild(el("small", "", "Quand on trie (⇅ Trier), cette ligne garde sa place" + (kids ? " ; son contenu, lui, se trie." : ".")));
+      t.appendChild(el("small", "", "Quand on trie (⇅ Trier ou titre d'une colonne), cette ligne garde sa place" + (kids ? " ; son contenu, lui, se trie." : ".")));
       lab.appendChild(cb); lab.appendChild(t);
       cb.addEventListener("change", () => { mutate((c) => { const x = byId(c, it.id); if (cb.checked) x.noSort = true; else delete x.noSort; }); editItem(it.id); });
       lab.style.margin = "8px 0 0"; sec2.insertBefore(lab, sec2.childNodes[noSortAt] || null);
@@ -1883,7 +1891,47 @@ function deleteItem(id) {
     box.appendChild(btn("Annuler", "btn btn-light", closeSheet));
   });
 }
+// Tri par colonne (01/12/2026) : toucher le titre d'une colonne réordonne le planning (enregistré, annulable),
+// dans chaque phase, en respectant « Exclure du tri » ; un 2e toucher inverse l'ordre. Le tri par date (⇅ Trier) reste.
+function colSortKey(k) { if (k === "name") return leftMode() || "name"; return ["debut", "fin", "dur", "wk", "lot", "ent", "pct"].includes(k) ? (k === "wk" ? "debut" : k) : null; }
+function sortByColumn(k, label) {
+  const prev = S.colSort && S.colSort.id === S.openId && S.colSort.k === k ? S.colSort.dir : 0;
+  const dir = prev > 0 ? -1 : 1;
+  S.colSort = { id: S.openId, k, dir };
+  const ok = mutate((c) => {
+    const memo = {}, pm = {}, sp = (x) => span(c, x, memo);
+    const val = (x) => {
+      const s = sp(x);
+      switch (k) {
+        case "name": return azKey(x.nom || "");
+        case "debut": return s ? s.debut + s.fin : null;
+        case "fin": return s ? s.fin + s.debut : null;
+        case "dur": return s ? workingDays(c, s.debut, s.fin) : null;
+        case "pct": return progressOf(c, x, pm) || 0;
+        case "lot": { const l = lotById(x.lot); return l ? azKey(l.nom) : null; }
+        case "ent": { const e = entById(x.ent); return e ? azKey(e.nom) : null; }
+      }
+      return null;
+    };
+    const cmp = (a, b) => {
+      const va = val(a), vb = val(b);
+      if (va === null || va === "") return vb === null || vb === "" ? 0 : 1;      // vides toujours à la fin
+      if (vb === null || vb === "") return -1;
+      const r = typeof va === "number" ? va - vb : String(va).localeCompare(String(vb), "fr", { numeric: true });
+      return r * dir;
+    };
+    const ordered = [];
+    (function walk(pid) {
+      const kids = children(c, pid), mov = kids.filter((x) => !x.noSort).map((x, i) => [x, i]).sort((A, B) => cmp(A[0], B[0]) || A[1] - B[1]).map((p) => p[0]);
+      kids.map((x) => (x.noSort ? x : mov.shift())).forEach((x) => { ordered.push(x); walk(x.id); });
+    })(null);
+    c.items = ordered;
+  });
+  if (!ok) renderPlanning();
+  toast("Trié par « " + label + " » " + (dir > 0 ? "▲ croissant" : "▼ décroissant") + (ok ? " — ↶ pour annuler" : " (ordre déjà bon)"));
+}
 function sortByDate() {
+  S.colSort = { id: S.openId, k: "debut", dir: 1 };
   mutate((c) => {
     const memo = {}, key = (x) => { const s = span(c, x, memo); return s ? s.debut + s.fin : "9999"; };
     const ordered = [];
@@ -1895,6 +1943,7 @@ function sortByDate() {
     })(null);
     c.items = ordered;
   });
+  renderPlanning();
   toast("Trié par date de début");
 }
 
@@ -2547,6 +2596,7 @@ const AIDE = [
     "Dans la fiche : monter / descendre, dupliquer, supprimer, transformer en jalon.",
     "Une phase reprend les dates de son contenu ; son avancement est la moyenne pondérée par la durée.",
     "« ⇅ Trier » range les tâches par date de début dans chaque phase ; une ligne cochée « Exclure du tri par date » garde sa place (le contenu d'une phase exclue se trie quand même).",
+    "Tri par colonne : toucher le titre d'une colonne du tableau (Tâche, Début, Fin, Durée, Sem., Lot, Entreprise, %) range les lignes selon cette colonne, dans chaque phase ; ▲ croissant, toucher à nouveau pour ▼ décroissant. L'ordre est enregistré (le PDF et l'Excel le suivent) ; ↶ pour annuler. Les cases vides vont à la fin ; les lignes « Exclure du tri » gardent leur place.",
     "Dans la fiche : ⤒ et ⤓ placent la ligne tout en haut ou tout en bas de sa phase."]],
   ["◆ Jalons", [
     "« ◆ Jalon » crée un repère à une date (losange) : réception, livraison, réunion…",
