@@ -1780,7 +1780,8 @@ function dateEditor(b, ch, it, ro) {
     if (n === 0) calc.classList.add("warn");
     return r;
   }
-  function commit() { const r = show(); if (r.msg) return; mutate((c) => { const x = byId(c, it.id); x.debut = r.debut; x.fin = r.fin; }, { noRender: false }); }
+  function commit() { fF.input.min = fD.input.value || ""; const r = show(); if (r.msg) return; mutate((c) => { const x = byId(c, it.id); x.debut = r.debut; x.fin = r.fin; }, { noRender: false }); }
+  fF.input.min = it.debut || "";   // calendrier de la fin : jours avant le début grisés (01/12/2026)
   [fD.input, fF.input, fU.input].forEach((i) => { i.addEventListener("input", show); i.addEventListener("change", commit); });
   b.appendChild(fD.label); b.appendChild(seg);
   b.appendChild(st.mode === "fin" ? fF.label : fU.label);
@@ -3788,7 +3789,9 @@ const Cal = (() => {
     target.value = v; target.dispatchEvent(new Event("input", { bubbles: true })); target.dispatchEvent(new Event("change", { bubbles: true }));
     close();
   }
-  function close() { if (pop) { pop.remove(); pop = null; } if (target) { try { target.focus({ preventScroll: true }); } catch (e) {} } target = null; }
+  // Écran tactile (iPad) : on ne redonne pas la main au champ, sinon le calendrier d'Apple s'ouvre à son tour (01/12/2026)
+  const touch = (() => { try { return matchMedia("(pointer: coarse)").matches; } catch (e) { return false; } })();
+  function close() { if (pop) { pop.remove(); pop = null; } if (target) { try { if (touch) target.blur(); else target.focus({ preventScroll: true }); } catch (e) {} } target = null; }
   function draw() {
     const box = pop.querySelector(".cal-box"); box.textContent = "";
     const head = el("div", "cal-head");
@@ -3819,13 +3822,18 @@ const Cal = (() => {
   }
   function open(inp) {
     if (inp.disabled) return;
+    if (pop && target === inp) return;
     close(); target = inp;
     const v = inp.value || today(); month = new Date(parse(v).getFullYear(), parse(v).getMonth(), 1);
     pop = el("div", "cal-pop"); pop.addEventListener("click", (e) => { if (e.target === pop) close(); });
     pop.appendChild(el("div", "cal-box")); document.body.appendChild(pop); draw();
   }
   // Les champs date deviennent « lecture seule » (le calendrier du navigateur ne s'ouvre plus) et ouvrent celui-ci
-  function enhance(root) { (root.querySelectorAll ? root : document).querySelectorAll('input[type="date"]:not([data-cal])').forEach((i) => { i.dataset.cal = "1"; i.readOnly = true; i.classList.add("cal-in"); }); }
+  function enhance(root) { (root.querySelectorAll ? root : document).querySelectorAll('input[type="date"]:not([data-cal])').forEach((i) => { i.dataset.cal = "1"; i.readOnly = true; i.setAttribute("inputmode", "none"); i.classList.add("cal-in"); }); }
+  // Le champ ne doit jamais prendre la main au toucher (iPad : le calendrier d'Apple s'ouvrait après celui-ci et remettait l'ancienne date)
+  const calIn = (e) => e.target.closest && e.target.closest('input[type="date"][data-cal]');
+  ["mousedown", "pointerdown"].forEach((t) => document.addEventListener(t, (e) => { if (calIn(e) && (t === "mousedown" || e.pointerType !== "mouse")) e.preventDefault(); }, true));
+  document.addEventListener("focusin", (e) => { const i = calIn(e); if (i && touch) { try { i.blur(); } catch (x) {} if (!(pop && target === i)) open(i); } }, true);
   document.addEventListener("click", (e) => { const i = e.target.closest && e.target.closest('input[type="date"][data-cal]'); if (!i || i.closest(".cal-pop")) return; e.preventDefault(); open(i); }, true);
   document.addEventListener("keydown", (e) => { if (pop && e.key === "Escape") { e.stopPropagation(); close(); return; } const i = e.target.closest && e.target.closest('input[type="date"][data-cal]'); if (i && (e.key === "Enter" || e.key === " " || e.key === "ArrowDown")) { e.preventDefault(); open(i); } }, true);
   new MutationObserver((ms) => ms.forEach((m) => m.addedNodes.forEach((n) => { if (n.nodeType === 1) { if (n.matches && n.matches('input[type="date"]')) enhance(n.parentNode); else enhance(n); } }))).observe(document.documentElement, { childList: true, subtree: true });
